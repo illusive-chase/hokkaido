@@ -1,8 +1,8 @@
 import type { Feature, FeatureCollection, LineString, Point } from 'geojson'
 import { areaById, elemOf, onCityMap, placeAgg, placeById, type Elem } from '../data'
-import { areaAnchor, type EdgeView } from '../transit'
-import { ALT_META, altAnchor, altsOf, effDay, mainStops, SLOT_LABEL, type PlanStop } from '../plan'
-import type { SgPlan, Trip } from '../types'
+import { areaAnchor, MODE_LABEL, type EdgeView } from '../transit'
+import { ALT_META, altAnchor, altsOf, effDay, mainStops, MEAL_LABEL, mealsOf, routeOf, routePreviewPts, SLOT_LABEL, TIER_LABEL, type PlanStop, type RouteSels } from '../plan'
+import type { SgPlan, SgRide, TransitMode, Trip } from '../types'
 
 type LngLat = [number, number]
 const onMap = (id: string) => { const p = placeById.get(id); return p && !p.offmap ? p : null }
@@ -225,19 +225,46 @@ export interface PlanGeoOpts {
   hover: string | null
   /** 侧栏里悬停的一段交通：天.序号 */
   ride: string | null
+  /** 每天选的路线和档 */
+  sel: RouteSels
+  /** 侧栏里悬停的候选餐厅（地点 id） */
+  eatery: string | null
 }
 
-/** 主路线：按实际走的顺序连起每个地点（选了备选的按备选），跨区域的一段画粗一点；属于选中那天的点亮 */
+const distDeg = (a: LngLat, b: LngLat) => Math.hypot((a[0] - b[0]) * Math.cos(((a[1] + b[1]) * Math.PI) / 360), a[1] - b[1])
+const rideKindOf = (m: TransitMode): 'transit' | 'ropeway' | 'taxi' =>
+  m === 'ropeway' ? 'ropeway' : m === 'taxi' || m === 'car' || m === 'charter' ? 'taxi' : 'transit'
+
+/** 尝试为一天内相邻两个地点匹配该天的非步行交通 */
+function matchRide(aId: string, bId: string, aAt: LngLat, bAt: LngLat, rides: SgRide[]): SgRide | null {
+  for (const r of rides) if (r.from === aId && r.to === bId) return r
+  // 容忍酒店↔车站这类 500m 内的起终点微差
+  for (const r of rides) {
+    const fa = onMap(r.from)?.at, tb = onMap(r.to)?.at
+    if (!fa || !tb) continue
+    if (distDeg(aAt, fa) < 0.008 && distDeg(bAt, tb) < 0.008) return r
+  }
+  return null
+}
+
+/** 主路线：按实际走的顺序连起每个地点（选了备选的按备选），区分步行、市电/巴士/JR、缆车、打车和跨城 */
 export function planLines(p: SgPlan, o: PlanGeoOpts): FeatureCollection<LineString> {
-  const seq = mainStops(p, o.picked)
+  const seq = mainStops(p, o.picked, o.sel)
+  const ridesByDay = new Map<number, SgRide[]>()
+  for (const d of p.days) ridesByDay.set(d.day, routeOf(d, o.sel).tier.rides ?? [])
   const features: Feature<LineString>[] = []
   for (let i = 1; i < seq.length; i++) {
     const a = seq[i - 1], b = seq[i]
     const cross = placeById.get(a.id)!.area !== placeById.get(b.id)!.area
     const lit = o.day == null || b.day === o.day
+    const rides = ridesByDay.get(b.day) ?? []
+    const matched = matchRide(a.id, b.id, a.at, b.at, rides)
+    const d = distDeg(a.at, b.at)
+    const mode = cross ? 'cross' : matched ? rideKindOf(matched.mode) : 'walk'
+    const modeLabel = !lit || o.day == null ? '' : matched ? MODE_LABEL[matched.mode] : cross ? '跨城' : d >= 0.003 ? '步行' : ''
     features.push({
       type: 'Feature',
-      properties: { day: b.day, cross, lit, dim: o.day != null && !lit, alt: b.alt },
+      properties: { day: b.day, cross, lit, dim: o.day != null && !lit, alt: b.alt, mode, modeLabel },
       geometry: { type: 'LineString', coordinates: arc(a.at, b.at, cross ? 0.1 : 0.16) },
     })
   }
@@ -245,16 +272,25 @@ export function planLines(p: SgPlan, o: PlanGeoOpts): FeatureCollection<LineStri
   return { type: 'FeatureCollection', features }
 }
 
-/** 没选的备选：只在看某一天时画这一天的，侧栏悬停的那个加粗。只是参考，地图上不能点 */
+/** 没选的备选：只在看某一天时画这一天的，侧栏悬停的那个加粗。只是参考，地图上不能点。悬停另一套路线时也画在这里 */
 export function planAlts(p: SgPlan, o: PlanGeoOpts): FeatureCollection<LineString> {
   const features: Feature<LineString>[] = []
+  const rp = routePreviewPts(p, o.preview, o.sel)
+  if (rp) {
+    const pts = rp.ids.map((id) => onMap(id)?.at).filter((x): x is LngLat => !!x)
+    if (rp.from) pts.unshift(rp.from)
+    for (let i = 1; i < pts.length; i++) {
+      if (pts[i - 1][0] === pts[i][0] && pts[i - 1][1] === pts[i][1]) continue
+      features.push({ type: 'Feature', properties: { key: o.preview, kind: 'route', hot: true }, geometry: { type: 'LineString', coordinates: arc(pts[i - 1], pts[i], -0.2) } })
+    }
+  }
   if (o.day == null && !o.preview) return { type: 'FeatureCollection', features }
-  for (const r of altsOf(p)) {
+  for (const r of altsOf(p, o.sel)) {
     if (o.picked.has(r.key)) continue
     const hot = r.key === o.preview
     if (!hot && r.day.day !== o.day) continue
-    const from = altAnchor(p, r)
-    const pts = r.alt.stops.map((id) => onMap(id)?.at).filter((x): x is LngLat => !!x)
+    const from = altAnchor(p, r, o.sel)
+    const pts = r.alt.stops.map((s) => onMap(typeof s === 'string' ? s : s.id)?.at).filter((x): x is LngLat => !!x)
     if (from) pts.unshift(from)
     for (let i = 1; i < pts.length; i++) {
       if (pts[i - 1][0] === pts[i][0] && pts[i - 1][1] === pts[i][1]) continue
@@ -274,19 +310,20 @@ export function planRide(p: SgPlan, o: PlanGeoOpts): FeatureCollection<LineStrin
   const features: Feature<LineString>[] = []
   if (o.ride) {
     const [day, k] = o.ride.split('.').map(Number)
-    const r = p.days.find((d) => d.day === day)?.rides?.[k]
+    const d = p.days.find((x) => x.day === day)
+    const r = d && routeOf(d, o.sel).tier.rides?.[k]
     const a = r && onMap(r.from), b = r && onMap(r.to)
     if (r && a && b) features.push({ type: 'Feature', properties: { mode: r.mode }, geometry: { type: 'LineString', coordinates: arc(a.at, b.at, 0.12) } })
   }
   return { type: 'FeatureCollection', features }
 }
 
-/** 路线上的地点（住处单独画）：选中那天的点放大并标名字；悬停预览的备选也画出它的地点 */
+/** 路线上的地点（住处单独画）：选中那天的点放大、标序号和名字；悬停/定位的地点也高亮 */
 export function planStops(p: SgPlan, o: PlanGeoOpts): FeatureCollection<Point> {
   const features: Feature<Point>[] = []
   const seen = new Set<string>()
   const stays = new Set(p.days.map((d) => d.stay).filter(Boolean))
-  const push = (id: string, day: number, when: string, alt: boolean, lit: boolean, rank: number) => {
+  const push = (id: string, day: number, when: string, alt: boolean, lit: boolean, rank: number, skip = false, seq = '') => {
     const pl = onMap(id)
     const k = `${id}|${day}`
     if (!pl || seen.has(k) || stays.has(id)) return
@@ -294,21 +331,36 @@ export function planStops(p: SgPlan, o: PlanGeoOpts): FeatureCollection<Point> {
     const hl = id === o.hover
     features.push({
       type: 'Feature',
-      properties: { id, name: pl.name, day, when, alt, lit: lit || hl, label: lit || hl, rank: rank + (hl ? 3 : 0) },
+      properties: { id, name: pl.name, day, when: skip ? `${when} · 可跳过` : when, alt, skip, seq, hl, lit: lit || hl, label: lit || hl, rank: rank + (hl ? 3 : 0) },
       geometry: { type: 'Point', coordinates: pl.at },
     })
   }
   for (const d of p.days) {
-    for (const s of effDay(d, o.picked).slots) {
-      const when = `D${d.day} · ${SLOT_LABEL[s.slot.slot]}${s.alt ? ` · ${ALT_META[s.alt.kind].label}` : ''}`
-      for (const id of s.stops) push(id, d.day, when, false, d.day === o.day, d.day === o.day ? 1 : 0)
+    const e = effDay(d, o.picked, o.sel)
+    const rname = d.routes.length > 1 || e.route.lazy ? ` · ${e.route.name}${e.route.lazy ? `（${TIER_LABEL[e.tierKey]}）` : ''}` : ''
+    let order = 0
+    for (const s of e.slots) {
+      const when = `D${d.day}${rname} · ${SLOT_LABEL[s.slot.slot]}${s.alt ? ` · ${ALT_META[s.alt.kind].label}` : ''}`
+      for (const id of s.stops) {
+        const isCurrent = d.day === o.day
+        const pl = onMap(id)
+        const countIt = isCurrent && pl && !stays.has(id) && !seen.has(`${id}|${d.day}`)
+        if (countIt) order++
+        push(id, d.day, when, false, isCurrent, isCurrent ? 1 : 0, s.skip.has(id), countIt ? String(order) : '')
+      }
     }
     // 当天交通的两端（车站、机场）也画出来，悬停交通时看得到在哪
-    if (d.day === o.day) for (const r of d.rides ?? []) for (const id of [r.from, r.to]) push(id, d.day, `D${d.day} · 交通`, false, true, 1)
+    if (d.day === o.day) for (const r of e.tier.rides ?? []) for (const id of [r.from, r.to]) push(id, d.day, `D${d.day} · 交通`, false, true, 1)
   }
-  for (const r of altsOf(p)) {
+  for (const r of altsOf(p, o.sel)) {
     if (r.key !== o.preview || o.picked.has(r.key)) continue
-    for (const id of r.alt.stops) push(id, r.day.day, `D${r.day.day} 备选 · ${ALT_META[r.alt.kind].label}`, true, true, 2)
+    for (const s of r.alt.stops) push(typeof s === 'string' ? s : s.id, r.day.day, `D${r.day.day} 备选 · ${ALT_META[r.alt.kind].label}`, true, true, 2)
+  }
+  const rp = routePreviewPts(p, o.preview, o.sel)
+  if (rp) for (const id of rp.ids) push(id, rp.day, `D${rp.day} 另一套路线`, true, true, 2)
+  // 正在定位的替换地点（如 ifSkip.instead）如果不在当天主线上，也临时画出来
+  if (o.hover && o.day != null && !stays.has(o.hover) && !seen.has(`${o.hover}|${o.day}`)) {
+    push(o.hover, o.day, `D${o.day} · 备选地点`, true, true, 3, true)
   }
   features.sort((x, y) => (x.properties!.rank as number) - (y.properties!.rank as number))
   return { type: 'FeatureCollection', features }
@@ -341,7 +393,7 @@ export function planStays(p: SgPlan, o: PlanGeoOpts, areaNames: Map<string, stri
     k = j + 1
   }
   // 进出北海道的机场：路线上第一个、最后一个北海道的机场
-  const airports = mainStops(p, o.picked).filter((s) => placeById.get(s.id)?.kind === 'airport' && areaById.get(placeById.get(s.id)!.area)?.region)
+  const airports = mainStops(p, o.picked, o.sel).filter((s) => placeById.get(s.id)?.kind === 'airport' && areaById.get(placeById.get(s.id)!.area)?.region)
   const ends: [PlanStop | undefined, string][] = [[airports[0], '进'], [airports.at(-1), '出']]
   for (const [s, mark] of ends) {
     if (!s) continue
@@ -349,5 +401,39 @@ export function planStays(p: SgPlan, o: PlanGeoOpts, areaNames: Map<string, stri
     const lit = o.day == null || o.day === s.day
     features.push({ type: 'Feature', properties: { id: s.id, kind: 'end', mark, name: pl.name, label: pl.name, day: s.day, lit, dim: !lit, hl: s.id === o.hover }, geometry: { type: 'Point', coordinates: pl.at } })
   }
+  return { type: 'FeatureCollection', features }
+}
+
+/** 选中那天的候选餐厅：菱形，已订/首选实心，候选空心；悬停或点击定位的那家放大 */
+export function planMeals(p: SgPlan, o: PlanGeoOpts): FeatureCollection<Point> {
+  const features: Feature<Point>[] = []
+  const d = o.day != null ? p.days.find((x) => x.day === o.day) : null
+  if (!d) return { type: 'FeatureCollection', features }
+  const { route, tierKey } = routeOf(d, o.sel)
+  const seen = new Set<string>()
+  for (const m of mealsOf(d, route.id, tierKey)) {
+    const ml = m.label ?? MEAL_LABEL[m.meal]
+    for (const e of m.options) {
+      const pl = onMap(e.place)
+      if (!pl || seen.has(e.place)) continue
+      seen.add(e.place)
+      const hl = e.place === o.eatery || e.place === o.hover
+      features.push({
+        type: 'Feature',
+        properties: {
+          id: e.place,
+          name: e.name ?? pl.name,
+          day: d.day,
+          status: e.status,
+          solid: e.status !== 'option',
+          hl,
+          altOnly: !!m.altOnly,
+          when: `${ml} · ${e.cuisine} · ${e.price}`,
+        },
+        geometry: { type: 'Point', coordinates: pl.at },
+      })
+    }
+  }
+  features.sort((x, y) => Number(x.properties!.hl) - Number(y.properties!.hl))
   return { type: 'FeatureCollection', features }
 }

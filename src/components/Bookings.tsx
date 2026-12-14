@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { SgBooking, SgDay, SgPlan, SgTodo } from '../types'
 import { Booking, fmtDay } from './Plan'
+import { allSlots, MEAL_LABEL } from '../plan'
+import { placeById } from '../data'
 
 const KEY = 'hk.todo'
 /** 勾选状态只存本机：仓库是公开的，也没有后端 */
@@ -20,13 +22,22 @@ const md = (s: string) => `${Number(s.slice(5, 7))}/${Number(s.slice(8, 10))}`
 /** 本机日期 YYYY-MM-DD；截止时间按当地时间写，和本机时区差几个小时不影响按天比较 */
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 
-/** 所有已订、在订：机票、酒店、餐厅、接驳车；连住的几晚只列一次 */
+/**
+ * 所有已订、在订：机票、酒店、餐厅、接驳车；连住的几晚只列一次。
+ * 几套路线里写了同一个预订的只列一次；候选餐厅里写了 booking 的（已订，或者首选在订）也列进来
+ */
 function bookingsOf(plan: SgPlan) {
   const out: { d: SgDay; b: SgBooking; kind: string }[] = []
   plan.days.forEach((d, i) => {
     if (d.move?.booking) out.push({ d, b: d.move.booking, kind: '交通' })
     if (d.stayBooking && plan.days[i - 1]?.stayBooking?.what !== d.stayBooking.what) out.push({ d, b: d.stayBooking, kind: '住' })
-    for (const s of d.slots) if (s.booking) out.push({ d, b: s.booking, kind: '餐厅' })
+    const seen = new Set<string>()
+    for (const s of allSlots(d)) if (s.booking && !seen.has(s.booking.what)) { seen.add(s.booking.what); out.push({ d, b: s.booking, kind: '餐厅' }) }
+    for (const m of d.meals ?? []) for (const e of m.options) {
+      if (!e.booking || seen.has(e.booking.what)) continue
+      seen.add(e.booking.what)
+      out.push({ d, b: e.booking, kind: `${m.label ?? MEAL_LABEL[m.meal]} · ${e.name ?? placeById.get(e.place)?.name ?? e.place}` })
+    }
   })
   return out
 }

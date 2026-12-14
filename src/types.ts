@@ -116,8 +116,8 @@ export interface PlaceAgg {
 // —— 建议路线（atlas/plans/*.json）：综合帖子和评论排出的逐日行程，带应变分支 ——
 
 export type SgSlot = 'am' | 'pm' | 'eve'
-/** 分支在什么情况下启用：暴雪停运 / 阴天 / 没有雪 / 放晴 / 补前几天落下的 */
-export type AltKind = 'snow' | 'cloud' | 'nosnow' | 'sunny' | 'makeup'
+/** 分支在什么情况下启用：暴雪停运 / 阴天 / 没有雪 / 放晴 / 补前几天落下的 / 累了想歇 */
+export type AltKind = 'snow' | 'cloud' | 'nosnow' | 'sunny' | 'makeup' | 'rest'
 
 /** 帖子以外的出处：官网、时刻表等，写明查阅日期 */
 export interface SgLink { name: string; url: string; date: string }
@@ -131,6 +131,19 @@ export interface SgBooking {
   free?: string
 }
 
+/** 一段车停运（暴雪、大风）时怎么办：swap 换别的交通 / cancel 这一段直接不去了 / divert 改去附近的地方 */
+export type SnowAct = 'swap' | 'cancel' | 'divert'
+export interface SgRideSnow {
+  act: SnowAct
+  /** 换成什么交通（act 是 swap 时） */
+  mode?: TransitMode
+  /** 改去哪里（地点 id，act 是 divert 时） */
+  to?: string
+  text: string
+  refs?: string[]
+  links?: SgLink[]
+}
+
 /** 一天里一段主要的非步行交通：侧栏悬停时在地图上高亮，按钮跳到谷歌地图 */
 export interface SgRide {
   from: string
@@ -140,6 +153,8 @@ export interface SgRide {
   time?: string
   /** 坐什么、在哪上车、多少钱 */
   what: string
+  /** 暴雪停运时怎么办 */
+  snow?: SgRideSnow
 }
 
 /** 出发前要办的事。mail 是要发邮件或表单问清楚的，带要问的事和日文草稿 */
@@ -162,6 +177,24 @@ export interface SgTodo {
   draft?: string
 }
 
+/**
+ * 路线上的一个地点。只写地点 id 就是最简单的写法；要细到地点时写成对象：
+ * 必去还是可跳过、停留多久、几点前后到，跳过以后后面怎么顺延或者改去哪里
+ */
+export interface SgStop {
+  id: string
+  /** must 必去 / skip 可跳过 */
+  need: 'must' | 'skip'
+  /** 停留多久，「40 分钟」「1–1.5 小时」 */
+  stay?: string
+  /** 大约几点到，「10:30」 */
+  at?: string
+  note?: string
+  /** 跳过时：后面的时间怎么顺延（text），或者改去哪里代替（instead，地点 id） */
+  ifSkip?: { text: string; instead?: string }
+}
+export type SgStopRef = string | SgStop
+
 export interface SgAlt {
   kind: AltKind
   /** 触发条件，例如「有云雾，或者大风缆车停运」 */
@@ -171,7 +204,7 @@ export interface SgAlt {
   title: string
   /** 分支从哪个地点出发；不写就从这个时段之前最后经过的地点出发 */
   from?: string
-  stops: string[]
+  stops: SgStopRef[]
   text: string
   /** 出处：帖子 ID（前 8 位即可） */
   refs?: string[]
@@ -183,7 +216,7 @@ export interface SgSlotItem {
   time?: string
   short: string
   title: string
-  stops: string[]
+  stops: SgStopRef[]
   /** 这一段怎么去 */
   via?: string
   text: string
@@ -201,6 +234,91 @@ export interface SgMove {
   refs?: string[]
   links?: SgLink[]
   booking?: SgBooking
+  /** 跨城这一段停运时怎么办 */
+  snow?: SgRideSnow
+}
+
+/** 路线的一档：full 不懒 · 赶得上 / lazy 懒 · 赶不上 */
+export type SgTierKey = 'full' | 'lazy'
+export interface SgTier {
+  /** 这一档和另一档差在哪 */
+  note?: string
+  slots: SgSlotItem[]
+  /** 这一档主要的非步行交通，按顺序 */
+  rides?: SgRide[]
+}
+
+/** 一天里一套路线：同一天的几套风格不同（例如「咖啡馆慢逛」「坡道教堂」），每套分两档 */
+export interface SgRoute {
+  /** 同一天里不重复的英文短名，写进网址 */
+  id: string
+  /** 「原计划」「咖啡馆慢逛」 */
+  name: string
+  /** 一句话说这套是什么风格、适合什么情况 */
+  style?: string
+  full: SgTier
+  /** 懒 · 赶不上：不写就是这套只有一档 */
+  lazy?: SgTier
+  refs?: string[]
+  links?: SgLink[]
+}
+
+/** 一顿饭：breakfast 早饭（路上吃的）/ lunch 午饭 / snack 傍晚垫一口 / dinner 晚饭 */
+export type MealKind = 'breakfast' | 'lunch' | 'snack' | 'dinner'
+/** 预约方式 */
+export type BookWay = 'tablecheck' | 'tabelog' | 'omakase' | 'web' | 'tel' | 'none'
+/** 候选 / 首选 / 已订 */
+export type EateryStatus = 'option' | 'pick' | 'booked'
+
+export interface SgEatery {
+  /** 地点 id（atlas/places 里的 food 地点） */
+  place: string
+  /** 店名；不写就用地点的名字 */
+  name?: string
+  /** 菜系，「海鲜丼」「汤咖喱」 */
+  cuisine: string
+  /** 人均，「¥2,500–3,500」 */
+  price: string
+  /** 营业时间 */
+  hours: string
+  /** 定休日，「周三」「不定休」「无休」 */
+  closed: string
+  /** 排队情况 */
+  queue: string
+  /** 预约方式，可以有几种 */
+  book: BookWay[]
+  /** 余位怎么查：哪个页面、看什么、什么时候放位 */
+  check: string
+  /** 预约页、官网（不是出处，不写查阅日期） */
+  reserve?: { name: string; url: string }[]
+  /** 店的公开电话 */
+  tel?: string
+  pros: string[]
+  cons: string[]
+  status: EateryStatus
+  /** 已订或在订的详情；status 是 booked 时必写，不写姓名和预约 ID */
+  booking?: SgBooking
+  note?: string
+  refs?: string[]
+  links?: SgLink[]
+}
+
+export interface SgMeal {
+  meal: MealKind
+  /** 显示的名字，不写就按 meal：「午饭」「晚饭」 */
+  label?: string
+  /** 大约几点吃 */
+  time?: string
+  /** 在哪一带吃 */
+  near?: string
+  /** 只适用于哪几套路线（route id）；不写就所有路线都适用 */
+  routes?: string[]
+  /** 只适用于哪几档（full / lazy）；不写就两档都适用 */
+  tiers?: SgTierKey[]
+  /** 仅在对应天气/应变分支时启用（例如缆车停运时的应急晚饭） */
+  altOnly?: AltKind
+  note?: string
+  options: SgEatery[]
 }
 
 export interface SgDay {
@@ -217,10 +335,11 @@ export interface SgDay {
   stayLinks?: SgLink[]
   stayBooking?: SgBooking
   move?: SgMove
-  /** 这一天主要的非步行交通，按顺序 */
-  rides?: SgRide[]
-  slots: SgSlotItem[]
-  /** 影响整天的分支：选中后换掉这一天所有时段 */
+  /** 几套路线，第一套是默认的 */
+  routes: SgRoute[]
+  /** 这天要排的饭，每顿几家候选 */
+  meals?: SgMeal[]
+  /** 影响整天的分支：选中后换掉这一天所有时段（不管选的是哪套路线） */
   alts?: SgAlt[]
 }
 
