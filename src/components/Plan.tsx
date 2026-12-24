@@ -3,19 +3,28 @@ import { placeAgg, placeById } from '../data'
 import { ALT_META, allSlots, altKey, altSpot, assignSlotRides, BOOK_LABEL, EATERY_LABEL, effDay, gmapPlace, gmapRide, MEAL_LABEL, mealsOf, refTrip, routePreviewKey, SLOT_LABEL, SNOW_LABEL, sortEateries, stopId, stopOf, TIER_LABEL, type EffDay, type RouteSel, type RouteSels } from '../plan'
 import { areaName, MODE_LABEL } from '../transit'
 import type { AltKind, SgAlt, SgBooking, SgDay, SgEatery, SgLink, SgMeal, SgPlan, SgRide, SgRideSnow, SgStopRef, SgTierKey } from '../types'
-import { Section } from './bits'
+import { Section, SupRefs } from './bits'
 import { ModeTags } from './Transit'
 
-/** 出处：帖子作者，点开看原帖；官网等外部出处在新窗口打开，标出查阅日期 */
-export function Refs({ refs, links, onTrip }: { refs?: string[]; links?: SgLink[]; onTrip: (id: string) => void }) {
+/** 外部出处：官网、时刻表等，在新窗口打开，标出查阅日期 */
+export function LinkRefs({ links }: { links?: SgLink[] }) {
+  if (!links?.length) return null
+  return (
+    <span className="refs refs-links">
+      {links.map((l) => (
+        <a key={l.url} className="ref" href={l.url} target="_blank" rel="noreferrer" title={`${l.date} 查阅`}>{l.name} ↗</a>
+      ))}
+    </span>
+  )
+}
+
+/** 兼容旧调用：帖子出处用上标，官网链接留在行尾 */
+export function Refs({ refs, links }: { refs?: string[]; links?: SgLink[]; onTrip?: (id: string) => void }) {
   const list = (refs ?? []).map(refTrip).filter((t): t is NonNullable<typeof t> => !!t)
   if (!list.length && !links?.length) return null
   return (
     <span className="refs">
-      <small>出处</small>
-      {list.map((t) => (
-        <button key={t.id} className="ref" onClick={() => onTrip(t.id)} title={t.src.title}>{t.src.author}</button>
-      ))}
+      <SupRefs refs={refs} />
       {links?.map((l) => (
         <a key={l.url} className="ref" href={l.url} target="_blank" rel="noreferrer" title={`${l.date} 查阅`}>{l.name} ↗</a>
       ))}
@@ -113,7 +122,14 @@ const Stops = ({ list, onPlace, onHover, onLocate, pinnedPlace }: {
                 <PlaceHints id={id} onPlace={onPlace} />
                 {pl && !pl.offmap && onLocate && <PinBtn onClick={() => onLocate(id)} active={pinnedPlace === id} label={`在地图上定位 ${pl.name}`} />}
               </span>
+              {st?.why && <small className="stop-why">{st.why}</small>}
               {st?.note && <small className="stop-note">{st.note}</small>}
+              {st?.reviews?.length ? (
+                <details className="stop-reviews">
+                  <summary>评论摘录 · {st.reviews.length}</summary>
+                  <ul>{st.reviews.map((r, ri) => <li key={ri}>{r.from === 'comment' ? '评论区：' : r.from === 'editor' ? '整理者注：' : ''}{r.text}<SupRefs refs={r.refs} /></li>)}</ul>
+                </details>
+              ) : null}
               {st?.ifSkip && (
                 <small className="stop-ifskip">
                   跳过：{st.ifSkip.instead && (
@@ -238,14 +254,13 @@ function StayBar({ plan, day }: { plan: SgPlan; day: number | null }) {
 const ALT_ORDER: AltKind[] = ['snow', 'cloud', 'nosnow', 'sunny', 'makeup', 'rest']
 
 /** 建议路线的总览：偏好、住宿条、逐日时间轴、应变规则。已订和待办在单独的窗口里 */
-export function PlanOverview({ plan, picked, sel, day, onDay, onHoverDay, onTrip, onReset, onBookings, todoLeft }: {
+export function PlanOverview({ plan, picked, sel, day, onDay, onHoverDay, onReset, onBookings, todoLeft }: {
   plan: SgPlan
   picked: Set<string>
   sel: RouteSels
   day: number | null
   onDay: (d: number) => void
   onHoverDay: (d: number | null) => void
-  onTrip: (id: string) => void
   onReset: () => void
   onBookings: () => void
   /** 还没办完的待办数 */
@@ -318,7 +333,7 @@ export function PlanOverview({ plan, picked, sel, day, onDay, onHoverDay, onTrip
                 {g.items.map((it, k) => (
                   <li key={k} className="note note-info">
                     <span className="tone tone-info" aria-hidden>·</span>
-                    <div><p>{it.text}</p><div className="note-meta"><Refs refs={it.refs} links={it.links} onTrip={onTrip} /></div></div>
+                    <div><p>{it.text}<SupRefs refs={it.refs} /></p><div className="note-meta"><LinkRefs links={it.links} /></div></div>
                   </li>
                 ))}
               </ul>
@@ -387,7 +402,7 @@ function MiniCopy({ text, label = '复制日文' }: { text: string; label?: stri
 }
 
 /** 统一的住处卡：酒店名、已订状态、给司机看的日文名一键复制、定位与谷歌地图，展开看入住/寄存/备注 */
-function StayCard({ id, fromId, booking, note, refs, links, pinnedPlace, onHover, onLocate, onPlace, onTrip }: {
+function StayCard({ id, fromId, booking, note, refs, links, pinnedPlace, onHover, onLocate, onPlace }: {
   id?: string
   fromId?: string | null
   booking?: SgBooking
@@ -398,7 +413,6 @@ function StayCard({ id, fromId, booking, note, refs, links, pinnedPlace, onHover
   onHover: (id: string | null) => void
   onLocate: (id: string) => void
   onPlace: (id: string) => void
-  onTrip: (id: string) => void
 }) {
   const p = id ? placeById.get(id) : null
   const from = fromId ? placeById.get(fromId) : null
@@ -440,10 +454,10 @@ function StayCard({ id, fromId, booking, note, refs, links, pinnedPlace, onHover
           </summary>
           <div className="stay-body">
             <Booking b={booking} />
-            {note && <p className="sg-text">{note}</p>}
+            {note && <p className="sg-text">{note}<SupRefs refs={refs} /></p>}
             <div className="stay-foot">
               {!p.offmap && <button className="link" onClick={() => onPlace(p.id)}>查看酒店小红书笔记 →</button>}
-              <Refs refs={refs} links={links} onTrip={onTrip} />
+              <LinkRefs links={links} />
             </div>
           </div>
         </details>
@@ -453,7 +467,7 @@ function StayCard({ id, fromId, booking, note, refs, links, pinnedPlace, onHover
 }
 
 /** 停运时怎么办：换什么交通、这段不去，还是改去附近哪里 */
-export function SnowPlan({ sn, onTrip, onPlace }: { sn?: SgRideSnow; onTrip: (id: string) => void; onPlace?: (id: string) => void }) {
+export function SnowPlan({ sn, onPlace }: { sn?: SgRideSnow; onTrip?: (id: string) => void; onPlace?: (id: string) => void }) {
   if (!sn) return null
   return (
     <details className="ride-snow">
@@ -464,22 +478,21 @@ export function SnowPlan({ sn, onTrip, onPlace }: { sn?: SgRideSnow; onTrip: (id
         {sn.act === 'divert' && sn.to && (onPlace ? <StopName id={sn.to} onPlace={onPlace} /> : <span>{placeName(sn.to)}</span>)}
       </summary>
       <div className="ride-snow-body">
-        <small>{sn.text}</small>
-        <Refs refs={sn.refs} links={sn.links} onTrip={onTrip} />
+        <small>{sn.text}<SupRefs refs={sn.refs} /></small>
+        <LinkRefs links={sn.links} />
       </div>
     </details>
   )
 }
 
 /** 一段交通：可内嵌在对应时段里；桌面悬停、手机点「定位」都能在地图上高亮，按钮跳谷歌地图查路线 */
-function RideLine({ r, k, day, pinnedRide, onHover, onLocate, onTrip, onPlace }: {
+function RideLine({ r, k, day, pinnedRide, onHover, onLocate, onPlace }: {
   r: SgRide
   k: number
   day: number
   pinnedRide?: string | null
   onHover: (key: string | null) => void
   onLocate: (key: string, from: string, to: string) => void
-  onTrip: (id: string) => void
   onPlace: (id: string) => void
 }) {
   const a = placeById.get(r.from), b = placeById.get(r.to)
@@ -494,7 +507,7 @@ function RideLine({ r, k, day, pinnedRide, onHover, onLocate, onTrip, onPlace }:
           {r.time && <small className="ride-time">{r.time}</small>}
         </span>
         <small>{r.what}</small>
-        <SnowPlan sn={r.snow} onTrip={onTrip} onPlace={onPlace} />
+        <SnowPlan sn={r.snow} onPlace={onPlace} />
       </span>
       <span className="ride-acts">
         {canMap && <PinBtn onClick={() => onLocate(key, r.from, r.to)} active={pinnedRide === key} label={`在地图上高亮 ${a?.name} 到 ${b?.name}`} />}
@@ -508,12 +521,11 @@ function RideLine({ r, k, day, pinnedRide, onHover, onLocate, onTrip, onPlace }:
  * 这天走哪套路线、哪一档。路线是风格不同的几套，档是同一套的「不懒 · 赶得上」和「懒 · 赶不上」。
  * 悬停一套没选的路线，地图上用虚线预览
  */
-function RoutePicker({ d, eff, onRoute, onPreview, onTrip }: {
+function RoutePicker({ d, eff, onRoute, onPreview }: {
   d: SgDay
   eff: EffDay
   onRoute: (s: RouteSel) => void
   onPreview: (key: string | null) => void
-  onTrip: (id: string) => void
 }) {
   if (!hasChoice(d)) return null
   const r = eff.route
@@ -550,7 +562,8 @@ function RoutePicker({ d, eff, onRoute, onPreview, onTrip }: {
         </div>
       )}
       {eff.tier.note && <p className="tier-note">{eff.tier.note}</p>}
-      <Refs refs={r.refs} links={r.links} onTrip={onTrip} />
+      <LinkRefs links={r.links} />
+      <SupRefs refs={r.refs} />
     </section>
   )
 }
@@ -574,11 +587,10 @@ function eateryBadges(e: SgEatery, date?: string) {
 }
 
 /** 一家候选店：一行摘要（店名、状态、速查徽章、菜系、人均），展开看营业、排队、怎么订、优缺点 */
-function Eatery({ e, date, pinnedPlace, onTrip, onPlace, onHover, onLocate }: {
+function Eatery({ e, date, pinnedPlace, onPlace, onHover, onLocate }: {
   e: SgEatery
   date?: string
   pinnedPlace?: string | null
-  onTrip: (id: string) => void
   onPlace: (id: string) => void
   onHover: (id: string | null) => void
   onLocate: (id: string) => void
@@ -604,6 +616,7 @@ function Eatery({ e, date, pinnedPlace, onTrip, onPlace, onHover, onLocate }: {
             {e.cuisine} · {e.price} · {e.book.map((x) => BOOK_LABEL[x]).join(' / ')}
             {agg && agg.visits.length > 0 && <span className="eat-xhs"> · {agg.visits.length} 篇小红书</span>}
           </span>
+          {e.verdict && <span className="eat-verdict">{e.verdict}</span>}
         </summary>
         <div className="eat-body">
           <dl className="eat-facts">
@@ -625,8 +638,15 @@ function Eatery({ e, date, pinnedPlace, onTrip, onPlace, onHover, onLocate }: {
             {e.cons.length > 0 && <ul className="pc-con" aria-label="缺点">{e.cons.map((x, k) => <li key={k}>{x}</li>)}</ul>}
           </div>
           {e.note && <p className="eat-note">{e.note}</p>}
+          {e.reviews && e.reviews.length > 0 && (
+            <details className="eat-reviews">
+              <summary>评论怎么说 · {e.reviews.length}</summary>
+              <ul>{e.reviews.map((r, ri) => <li key={ri}>{r.from === 'comment' ? '评论区：' : r.from === 'editor' ? '整理者注：' : ''}{r.text}<SupRefs refs={r.refs} /></li>)}</ul>
+            </details>
+          )}
+          <p className="eat-src"><SupRefs refs={e.refs} /></p>
           <Booking b={e.booking} />
-          <Refs refs={e.refs} links={e.links} onTrip={onTrip} />
+          <LinkRefs links={e.links} />
         </div>
       </details>
     </li>
@@ -634,12 +654,11 @@ function Eatery({ e, date, pinnedPlace, onTrip, onPlace, onHover, onLocate }: {
 }
 
 /** 这天的饭：每顿一组候选，已订 → 首选 → 候选；仅应急停运的餐次平时折叠、触发对应备选时自动置顶展开 */
-function Meals({ meals, date, activeAltKinds, pinnedPlace, onTrip, onPlace, onHover, onLocate }: {
+function Meals({ meals, date, activeAltKinds, pinnedPlace, onPlace, onHover, onLocate }: {
   meals: SgMeal[]
   date?: string
   activeAltKinds: Set<AltKind>
   pinnedPlace?: string | null
-  onTrip: (id: string) => void
   onPlace: (id: string) => void
   onHover: (id: string | null) => void
   onLocate: (id: string) => void
@@ -658,7 +677,7 @@ function Meals({ meals, date, activeAltKinds, pinnedPlace, onTrip, onPlace, onHo
         <small className="meal-n">{m.options.length} 家</small>
       </header>
       {m.note && <p className="meal-note">{m.note}</p>}
-      <ol className="eats">{sortEateries(m.options).map((e) => <Eatery key={e.place} e={e} date={date} pinnedPlace={pinnedPlace} onTrip={onTrip} onPlace={onPlace} onHover={onHover} onLocate={onLocate} />)}</ol>
+      <ol className="eats">{sortEateries(m.options).map((e) => <Eatery key={e.place} e={e} date={date} pinnedPlace={pinnedPlace} onPlace={onPlace} onHover={onHover} onLocate={onLocate} />)}</ol>
     </section>
   )
   return (
@@ -684,7 +703,7 @@ function Meals({ meals, date, activeAltKinds, pinnedPlace, onTrip, onPlace, onHo
 }
 
 /** 某一天：选路线和档、今天的情况（选备选）、住处卡、三个时段（含内嵌交通与停运预案）、吃 */
-export function PlanDayDetail({ plan, d, picked, sel, pinnedPlace, pinnedRide, focusCityName, mapScope, onToggleScope, onBack, onDay, onPick, onPreview, onRoute, onHoverPlace, onHoverRide, onHoverEatery, onLocatePlace, onLocateRide, onTrip, onPlace }: {
+export function PlanDayDetail({ plan, d, picked, sel, pinnedPlace, pinnedRide, focusCityName, mapScope, onToggleScope, onEnterFocus, onBack, onDay, onPick, onPreview, onRoute, onHoverPlace, onHoverRide, onHoverEatery, onLocatePlace, onLocateRide, onPlace }: {
   plan: SgPlan
   d: SgDay
   picked: Set<string>
@@ -694,6 +713,7 @@ export function PlanDayDetail({ plan, d, picked, sel, pinnedPlace, pinnedRide, f
   focusCityName: string | null
   mapScope: 'city' | 'all'
   onToggleScope: () => void
+  onEnterFocus?: () => void
   onBack: () => void
   onDay: (d: number) => void
   onPick: (spot: string, key: string | null) => void
@@ -704,7 +724,6 @@ export function PlanDayDetail({ plan, d, picked, sel, pinnedPlace, pinnedRide, f
   onHoverEatery: (id: string | null) => void
   onLocatePlace: (id: string) => void
   onLocateRide: (key: string, from: string, to: string) => void
-  onTrip: (id: string) => void
   onPlace: (id: string) => void
 }) {
   const first = plan.days[0].day, last = plan.days[plan.days.length - 1].day
@@ -751,16 +770,21 @@ export function PlanDayDetail({ plan, d, picked, sel, pinnedPlace, pinnedRide, f
               {mapScope === 'city' ? `地图：已聚焦${focusCityName} · 看全程` : `地图：跨城全程 · 聚焦${focusCityName}`}
             </button>
           )}
+          {onEnterFocus && (
+            <button type="button" className="jump-pill focus-enter-pill" onClick={onEnterFocus}>
+              {d.short} · 城市专注 →
+            </button>
+          )}
         </div>
       </header>
 
-      <RoutePicker d={d} eff={eff} onRoute={onRoute} onPreview={onPreview} onTrip={onTrip} />
+      <RoutePicker d={d} eff={eff} onRoute={onRoute} onPreview={onPreview} />
 
       <AltPicker d={d} eff={eff} onPick={onPick} onPreview={onPreview} />
 
       <StayCard
         id={d.stay} fromId={from} booking={bookingOf(d)} note={d.stayNote} refs={d.stayRefs} links={d.stayLinks}
-        pinnedPlace={pinnedPlace} onHover={onHoverPlace} onLocate={onLocatePlace} onPlace={onPlace} onTrip={onTrip}
+        pinnedPlace={pinnedPlace} onHover={onHoverPlace} onLocate={onLocatePlace} onPlace={onPlace}
       />
 
       {d.move && (
@@ -770,10 +794,10 @@ export function PlanDayDetail({ plan, d, picked, sel, pinnedPlace, pinnedRide, f
             <span className="leg-dir">{areaName(d.move.between[0])} → {areaName(d.move.between[1])}</span>
             {d.move.time && <span>⏱ {d.move.time}</span>}
           </div>
-          <p className="leg-how">{d.move.how}</p>
+          <p className="leg-how">{d.move.how}<SupRefs refs={d.move.refs} /></p>
           <Booking b={d.move.booking} />
-          <SnowPlan sn={d.move.snow} onTrip={onTrip} onPlace={onPlace} />
-          <Refs refs={d.move.refs} links={d.move.links} onTrip={onTrip} />
+          <SnowPlan sn={d.move.snow} onPlace={onPlace} />
+          <LinkRefs links={d.move.links} />
         </div>
       )}
 
@@ -781,7 +805,7 @@ export function PlanDayDetail({ plan, d, picked, sel, pinnedPlace, pinnedRide, f
         <section className="logi" aria-label="其他主要交通">
           <ol className="rides">
             {extraRides.map(({ ride, k }) => (
-              <RideLine key={k} r={ride} k={k} day={d.day} pinnedRide={pinnedRide} onHover={onHoverRide} onLocate={onLocateRide} onTrip={onTrip} onPlace={onPlace} />
+              <RideLine key={k} r={ride} k={k} day={d.day} pinnedRide={pinnedRide} onHover={onHoverRide} onLocate={onLocateRide} onPlace={onPlace} />
             ))}
           </ol>
         </section>
@@ -792,8 +816,8 @@ export function PlanDayDetail({ plan, d, picked, sel, pinnedPlace, pinnedRide, f
           <p className="swap-h"><AltMark kind={eff.dayAlt.kind} /><b>整天换成：{eff.dayAlt.title}</b><button className="link" onClick={() => onPick(`${d.day}.d`, null)}>恢复原计划</button></p>
           <p className="swap-if">如果{eff.dayAlt.if}</p>
           {eff.dayAlt.stops.length > 0 && <Stops list={eff.dayAlt.stops} onPlace={onPlace} onHover={onHoverPlace} onLocate={onLocatePlace} pinnedPlace={pinnedPlace} />}
-          <p className="sg-text">{eff.dayAlt.text}</p>
-          <Refs refs={eff.dayAlt.refs} links={eff.dayAlt.links} onTrip={onTrip} />
+          <p className="sg-text">{eff.dayAlt.text}<SupRefs refs={eff.dayAlt.refs} /></p>
+          <LinkRefs links={eff.dayAlt.links} />
         </div>
       )}
 
@@ -818,8 +842,8 @@ export function PlanDayDetail({ plan, d, picked, sel, pinnedPlace, pinnedRide, f
                   <p className="sg-title">{alt.title}</p>
                   <p className="swap-if">如果{alt.if}</p>
                   {alt.stops.length > 0 && <Stops list={alt.stops} onPlace={onPlace} onHover={onHoverPlace} onLocate={onLocatePlace} pinnedPlace={pinnedPlace} />}
-                  <p className="sg-text">{alt.text}</p>
-                  <Refs refs={alt.refs} links={alt.links} onTrip={onTrip} />
+                  <p className="sg-text">{alt.text}<SupRefs refs={alt.refs} /></p>
+                  <LinkRefs links={alt.links} />
                   <p className="sg-was">原计划：{s.title}<button className="link" onClick={() => onPick(altSpot(ak), null)}>↺ 恢复</button></p>
                 </div>
               </li>
@@ -834,22 +858,22 @@ export function PlanDayDetail({ plan, d, picked, sel, pinnedPlace, pinnedRide, f
                 {ridesHere.length > 0 ? (
                   <ol className="rides slot-rides" aria-label="本时段交通">
                     {ridesHere.map(({ ride, k }) => (
-                      <RideLine key={k} r={ride} k={k} day={d.day} pinnedRide={pinnedRide} onHover={onHoverRide} onLocate={onLocateRide} onTrip={onTrip} onPlace={onPlace} />
+                      <RideLine key={k} r={ride} k={k} day={d.day} pinnedRide={pinnedRide} onHover={onHoverRide} onLocate={onLocateRide} onPlace={onPlace} />
                     ))}
                   </ol>
                 ) : (
                   s.via && <p className="sg-via">🚃 {s.via}</p>
                 )}
-                <p className="sg-text">{s.text}</p>
+                <p className="sg-text">{s.text}<SupRefs refs={s.refs} /></p>
                 <Booking b={s.booking} />
-                <Refs refs={s.refs} links={s.links} onTrip={onTrip} />
+                <LinkRefs links={s.links} />
               </div>
             </li>
           )
         })}
       </ol>
 
-      <Meals meals={meals} date={d.date} activeAltKinds={activeAltKinds} pinnedPlace={pinnedPlace} onTrip={onTrip} onPlace={onPlace} onHover={onHoverEatery} onLocate={onLocatePlace} />
+      <Meals meals={meals} date={d.date} activeAltKinds={activeAltKinds} pinnedPlace={pinnedPlace} onPlace={onPlace} onHover={onHoverEatery} onLocate={onLocatePlace} />
     </div>
   )
 }

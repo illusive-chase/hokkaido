@@ -25,14 +25,16 @@ const ROUTE_KEYS = new Set(['id', 'name', 'style', 'full', 'lazy', 'refs', 'link
 const TIER_KEYS = new Set(['note', 'slots', 'rides'])
 const SLOT_KEYS = new Set(['slot', 'time', 'short', 'title', 'stops', 'via', 'text', 'refs', 'links', 'booking', 'alts'])
 const ALT_KEYS = new Set(['kind', 'if', 'short', 'title', 'from', 'stops', 'text', 'refs', 'links'])
-const STOP_KEYS = new Set(['id', 'need', 'stay', 'at', 'note', 'ifSkip'])
-const RIDE_KEYS = new Set(['from', 'to', 'mode', 'time', 'what', 'snow'])
+const STOP_KEYS = new Set(['id', 'need', 'stay', 'at', 'why', 'note', 'reviews', 'ifSkip'])
+const RIDE_KEYS = new Set(['from', 'to', 'mode', 'time', 'what', 'chips', 'steps', 'refs', 'snow'])
+const HOWTO_KEYS = new Set(['id', 'area', 'mode', 'title', 'chips', 'steps', 'refs', 'links'])
 const SNOW_KEYS = new Set(['act', 'mode', 'to', 'text', 'refs', 'links'])
 const SNOW_ACTS = new Set(['swap', 'cancel', 'divert'])
 const MEALS = new Set(['breakfast', 'lunch', 'snack', 'dinner'])
 const MEAL_KEYS = new Set(['meal', 'label', 'time', 'near', 'routes', 'tiers', 'altOnly', 'note', 'options'])
 const TIER_IDS = new Set(['full', 'lazy'])
-const EATERY_KEYS = new Set(['place', 'name', 'cuisine', 'price', 'hours', 'closed', 'queue', 'book', 'check', 'reserve', 'tel', 'pros', 'cons', 'status', 'booking', 'note', 'refs', 'links'])
+const EATERY_KEYS = new Set(['place', 'name', 'cuisine', 'price', 'hours', 'closed', 'queue', 'book', 'check', 'reserve', 'tel', 'verdict', 'pros', 'cons', 'reviews', 'status', 'booking', 'note', 'refs', 'links'])
+const REVIEW_FROM = new Set(['post', 'comment', 'editor'])
 const BOOK_WAYS = new Set(['tablecheck', 'tabelog', 'omakase', 'web', 'tel', 'none'])
 const EATERY_STATUS = new Set(['option', 'pick', 'booked'])
 /** 公共交通：这几种每段都要写暴雪停运时怎么办 */
@@ -147,6 +149,18 @@ export async function validate() {
   }
   // 建议路线：地点、帖子出处、交通方式、分支类型都要能对上
   const tripIds = (await readdir(join(ATLAS, 'trips'))).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5))
+  // 每篇帖子在 local/img/<id>/ 里有几张图（01.jpg 起），用来校验 steps 里引用的图号
+  const LOCAL_IMG = new URL('../local/img', import.meta.url).pathname
+  const tripImgs = new Map()
+  if (existsSync(LOCAL_IMG)) {
+    for (const id of await readdir(LOCAL_IMG)) {
+      const dir = join(LOCAL_IMG, id)
+      try {
+        const files = await readdir(dir)
+        tripImgs.set(id, new Set(files.filter((f) => /^\d+\.jpg$/.test(f)).map((f) => Number(f.slice(0, -4)))))
+      } catch { /* 不是目录就跳过 */ }
+    }
+  }
   const ref = (at, r) => { if (tripIds.filter((id) => id.startsWith(r)).length !== 1) out.push(`${at}：出处 ${r} 对不上唯一一篇帖子`) }
   const refs = (at, list) => { for (const r of list ?? []) ref(at, r) }
   const links = (at, list) => {
@@ -157,6 +171,54 @@ export async function validate() {
     }
   }
   const cite = (at, x) => { refs(at, x.refs); links(at, x.links) }
+  // 分步指引：一条文字，或者 { text, img, cap, badge }；img 里的图片要能对到帖子上的图
+  const BADGES = new Set(['warn', 'ok', 'pay'])
+  const steps = (at, list) => {
+    if (!Array.isArray(list) || !list.length) { out.push(`${at}：steps 应是非空的数组`); return }
+    for (const [i, s] of list.entries()) {
+      const st = `${at} steps[${i}]`
+      if (typeof s === 'string') { if (!s) out.push(`${st}：不能是空字符串`); continue }
+      if (!s || typeof s !== 'object' || Array.isArray(s)) { out.push(`${st}：应是字符串或 { text, img, cap, badge }`); continue }
+      for (const k of Object.keys(s)) if (!new Set(['text', 'img', 'cap', 'badge']).has(k)) out.push(`${st}：不认识的字段 ${k}`)
+      if (!s.text) out.push(`${st}：缺 text`)
+      if (s.badge != null && !BADGES.has(s.badge)) out.push(`${st}：badge 不合法 ${s.badge}`)
+      if (s.cap != null && !s.img?.length) out.push(`${st}：写了 cap 却没有 img`)
+      if (s.img != null) {
+        if (!Array.isArray(s.img) || !s.img.length) out.push(`${st}：img 应是非空数组`)
+        else for (const pair of s.img) {
+          if (!Array.isArray(pair) || pair.length !== 2) { out.push(`${st}：img 的每一项应是 [帖子 id 前 8 位, 第几张]`); continue }
+          const [tid, n] = pair
+          if (!Number.isInteger(n) || n < 1) out.push(`${st}：img 的图号要从 1 开始 ${n}`)
+          const hits = tripIds.filter((id) => id.startsWith(tid))
+          if (hits.length !== 1) out.push(`${st}：img 的出处 ${tid} 对不上唯一一篇帖子`)
+          else if (!tripImgs.get(hits[0])?.has(n)) out.push(`${st}：${tid} 没有第 ${n} 张图`)
+        }
+      }
+    }
+  }
+  const chips = (at, list) => {
+    if (list == null) return
+    const TONES = new Set(['warn', 'ok', 'pay', 'time'])
+    if (!Array.isArray(list) || !list.length) { out.push(`${at}：chips 应是非空数组，没有就不要写`); return }
+    for (const c of list) {
+      if (!c || typeof c !== 'object') { out.push(`${at}：chips 的每一项应是 { tone, text }`); continue }
+      if (!TONES.has(c.tone)) out.push(`${at}：chips.tone 不合法 ${c.tone}`)
+      if (!c.text) out.push(`${at}：chips 缺 text`)
+    }
+  }
+  // 评论摘录：{ text, from, refs? }
+  const reviews = (at, list) => {
+    if (list == null) return
+    if (!Array.isArray(list) || !list.length) { out.push(`${at}：reviews 应是非空数组，没有就不要写`); return }
+    for (const [i, r] of list.entries()) {
+      const rt = `${at} reviews[${i}]`
+      if (!r || typeof r !== 'object') { out.push(`${rt}：应是 { text, from, refs? }`); continue }
+      for (const k of Object.keys(r)) if (!new Set(['text', 'from', 'refs']).has(k)) out.push(`${rt}：不认识的字段 ${k}`)
+      if (!r.text) out.push(`${rt}：缺 text`)
+      if (!REVIEW_FROM.has(r.from)) out.push(`${rt}：from 不合法 ${r.from}`)
+      refs(rt, r.refs)
+    }
+  }
   const BOOKING = new Set(['booked', 'pending'])
   const booking = (at, b) => {
     if (!b) return
@@ -185,6 +247,8 @@ export async function validate() {
         place(st, s?.id)
         if (s?.need !== 'must' && s?.need !== 'skip') out.push(`${st}：need 应是 must（必去）或 skip（可跳过）${s?.need}`)
         if (s?.at != null && !/^\d{1,2}:\d{2}$/.test(s.at)) out.push(`${st}：at 应写 H:mm ${s.at}`)
+        if (s?.why != null && typeof s.why !== 'string') out.push(`${st}：why 应是字符串`)
+        reviews(st, s?.reviews)
         if (s?.ifSkip) {
           if (s.need !== 'skip') out.push(`${st}：必去的地点不要写 ifSkip`)
           if (!s.ifSkip.text) out.push(`${st}：ifSkip 缺 text（跳过以后后面怎么顺延）`)
@@ -235,6 +299,9 @@ export async function validate() {
         place(rt, r.to)
         if (!RIDE_MODES.has(r.mode)) out.push(`${rt}：mode 不合法 ${r.mode}`)
         if (!r.what) out.push(`${rt}：缺 what`)
+        if (r.steps != null) steps(rt, r.steps)
+        chips(rt, r.chips)
+        refs(rt, r.refs)
         snow(rt, r.snow)
         if (detailed && SNOW_MODES.has(r.mode) && !r.snow) out.push(`${rt}：细到地点的路线，${r.mode} 这段要写 snow（暴雪停运时怎么办）`)
       }
@@ -298,6 +365,8 @@ export async function validate() {
           for (const b of e.book ?? []) if (!BOOK_WAYS.has(b)) out.push(`${et}：book 不合法 ${b}（tablecheck / tabelog / omakase / web / tel / none）`)
           if (e.book?.includes('none') && e.book.length > 1) out.push(`${et}：book 写了 none 就不要再写别的`)
           if (e.book?.includes('tel') && !e.tel) out.push(`${et}：电话预约要写 tel`)
+          if (e.verdict != null && (typeof e.verdict !== 'string' || !e.verdict)) out.push(`${et}：verdict 应是非空字符串`)
+          reviews(et, e.reviews)
           if (!Array.isArray(e.pros) || !e.pros.length) out.push(`${et}：pros 至少一条`)
           if (!Array.isArray(e.cons) || !e.cons.length) out.push(`${et}：cons 至少一条`)
           if (!EATERY_STATUS.has(e.status)) out.push(`${et}：status 应是 option / pick / booked ${e.status}`)
@@ -311,6 +380,20 @@ export async function validate() {
         if (m.options.filter((e) => e.status === 'booked').length > 1) out.push(`${mt}：同一顿饭订了不止一家`)
       }
     }
+    // 某个城市里某种交通的通用乘车指引（市电怎么刷卡、巴士怎么付钱）
+    const howtoIds = new Set()
+    for (const h of p.howtos ?? []) {
+      const ht = `${at} howtos ${h.id}`
+      keys(ht, h, HOWTO_KEYS)
+      if (!h.id || howtoIds.has(h.id)) out.push(`${ht}：id 缺失或重复`)
+      howtoIds.add(h.id)
+      if (!areaIds.has(h.area)) out.push(`${ht}：未知区域 ${h.area}`)
+      if (!RIDE_MODES.has(h.mode)) out.push(`${ht}：mode 不合法 ${h.mode}`)
+      if (!h.title) out.push(`${ht}：缺 title`)
+      steps(ht, h.steps)
+      chips(ht, h.chips)
+      cite(ht, h)
+    }
     const todoIds = new Set()
     for (const t of p.todos ?? []) {
       const tt = `${at} todos ${t.id}`
@@ -320,6 +403,7 @@ export async function validate() {
       if (!t.title) out.push(`${tt}：缺 title`)
       if (t.by != null && !/^\d{4}-\d{2}-\d{2}$/.test(t.by)) out.push(`${tt}：by 应写 YYYY-MM-DD ${t.by}`)
       if (t.day != null && !(p.days ?? []).some((d) => d.day === t.day)) out.push(`${tt}：没有第 ${t.day} 天`)
+      if (t.dest != null) place(tt, t.dest)
       contact(tt, t.links)
     }
   }

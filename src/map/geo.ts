@@ -2,6 +2,7 @@ import type { Feature, FeatureCollection, LineString, Point } from 'geojson'
 import { areaById, elemOf, onCityMap, placeAgg, placeById, type Elem } from '../data'
 import { areaAnchor, MODE_LABEL, type EdgeView } from '../transit'
 import { ALT_META, altAnchor, altsOf, effDay, mainStops, MEAL_LABEL, mealsOf, routeOf, routePreviewPts, SLOT_LABEL, TIER_LABEL, type PlanStop, type RouteSels } from '../plan'
+import { distMeters, fmtDist, nearestOnRoute, type CityEateryRow, type CityTimeline, type ExploreSpot, type FocusCity, type FocusTab, type TlLeg } from '../focus'
 import type { SgPlan, SgRide, TransitMode, Trip } from '../types'
 
 type LngLat = [number, number]
@@ -436,4 +437,244 @@ export function planMeals(p: SgPlan, o: PlanGeoOpts): FeatureCollection<Point> {
   }
   features.sort((x, y) => Number(x.properties!.hl) - Number(y.properties!.hl))
   return { type: 'FeatureCollection', features }
+}
+
+// —— 城市专注模式（严格隔离单城市，零跨城干扰） ——
+
+export interface FocusGeoOpts {
+  city: FocusCity
+  day: number
+  tab: FocusTab
+  /** 今天的时间线：地点、饭、住处和中间的交通 */
+  tl: CityTimeline | null
+  /** 展开的那顿饭（key）：在地图上摆出这顿的其他候选 */
+  openMeal: string | null
+  blizzard: boolean
+  hoverPlace: string | null
+  /** 悬停或定位的那段交通（TlLeg.key） */
+  hoverRide: string | null
+  exploreSpots: ExploreSpot[]
+  eateries: CityEateryRow[]
+}
+
+const EMPTY_LINES: FeatureCollection<LineString> = { type: 'FeatureCollection', features: [] }
+const EMPTY_PTS: FeatureCollection<Point> = { type: 'FeatureCollection', features: [] }
+
+const legMode = (m: TlLeg['mode']) => (m === 'walk' ? 'walk' : rideKindOf(m))
+const legLabel = (l: TlLeg) => (l.mode === 'walk' ? (l.meters >= 330 ? '步行' : '') : `${MODE_LABEL[l.mode]}${l.est ? '?' : ''}`)
+
+/** 时间线上的交通画成线：dim 时只作底图参考（觅食页用来看离路线多远） */
+function timelineLines(tl: CityTimeline, o: FocusGeoOpts, dim: boolean): FeatureCollection<LineString> {
+  return {
+    type: 'FeatureCollection',
+    features: tl.legs.map((l) => ({
+      type: 'Feature',
+      properties: {
+        day: o.day, cross: false, lit: !dim, dim,
+        alt: !dim && (!!l.why || o.blizzard), mode: legMode(l.mode), modeLabel: dim ? '' : legLabel(l),
+      },
+      geometry: { type: 'LineString', coordinates: arc(l.fromPlace.at, l.toPlace.at, 0.14) },
+    })),
+  }
+}
+
+/** 一家店的地图点：实心是今天要去的那家，空心是候选 */
+function mealPt(id: string, name: string, when: string, status: string, solid: boolean, hl: boolean, day: number): Feature<Point> | null {
+  const pl = onMap(id)
+  if (!pl) return null
+  return {
+    type: 'Feature',
+    properties: { id, name, day, status, solid, hl, when },
+    geometry: { type: 'Point', coordinates: pl.at },
+  }
+}
+
+export function focusMapData(_p: SgPlan, o: FocusGeoOpts): {
+  lines: FeatureCollection<LineString>
+  stops: FeatureCollection<Point>
+  meals: FeatureCollection<Point>
+  stays: FeatureCollection<Point>
+  ride: FeatureCollection<LineString>
+} {
+  const tl = o.tl
+  const stayFeatures: Feature<Point>[] = []
+  if (o.city.stay) {
+    const sp = onMap(o.city.stay)
+    if (sp) {
+      const hl = o.hoverPlace === sp.id
+      stayFeatures.push({
+        type: 'Feature',
+        properties: { id: sp.id, kind: 'stay', mark: '住', name: sp.name, day: o.day, lit: true, dim: false, hl, label: sp.name },
+        geometry: { type: 'Point', coordinates: sp.at },
+      })
+    }
+  }
+  const stays: FeatureCollection<Point> = { type: 'FeatureCollection', features: stayFeatures }
+
+  // 悬停/定位的那段交通
+  const rideFeatures: Feature<LineString>[] = []
+  const hotLeg = o.hoverRide && tl ? tl.legs.find((l) => l.key === o.hoverRide) : null
+  if (hotLeg) {
+    rideFeatures.push({ type: 'Feature', properties: { mode: hotLeg.mode }, geometry: { type: 'LineString', coordinates: arc(hotLeg.fromPlace.at, hotLeg.toPlace.at, 0.14) } })
+  }
+  const ride: FeatureCollection<LineString> = { type: 'FeatureCollection', features: rideFeatures }
+
+  if (o.tab === 'swap') {
+    const stopFeatures: Feature<Point>[] = o.exploreSpots.map((sp) => {
+      const hl = o.hoverPlace === sp.place.id
+      return {
+        type: 'Feature',
+        properties: {
+          id: sp.place.id,
+          name: sp.place.name,
+          day: o.day,
+          when: `${sp.visits} 篇小红书${sp.inTodayRoute ? ' · 在今日行程' : ''}`,
+          alt: !sp.inTodayRoute,
+          skip: !sp.inTodayRoute,
+          seq: '',
+          hl,
+          lit: true,
+          label: hl || sp.visits >= 2 || sp.inTodayRoute || o.exploreSpots.length <= 14,
+          rank: (hl ? 100 : 0) + (sp.inTodayRoute ? 20 : 0) + sp.visits,
+        },
+        geometry: { type: 'Point', coordinates: sp.place.at },
+      }
+    })
+    stopFeatures.sort((a, b) => (a.properties!.rank as number) - (b.properties!.rank as number))
+    return { lines: EMPTY_LINES, stops: { type: 'FeatureCollection', features: stopFeatures }, meals: EMPTY_PTS, stays, ride }
+  }
+
+  if (o.tab === 'eat') {
+    // 今天的路线淡淡地画在下面，看得出哪家顺路
+    const chosen = new Set(tl?.meals.filter((m) => !m.skipped && m.chosen).map((m) => m.chosen!.place) ?? [])
+    const seenEat = new Set<string>()
+    const mealFeatures = o.eateries
+      .filter((r) => !seenEat.has(r.place.id) && !!seenEat.add(r.place.id))
+      .map((r) => {
+        const near = nearestOnRoute(tl, r.place.at, r.place.id)
+        const nearText = near ? ` · 离${near.node.place!.name} ${fmtDist(near.meters)}` : ''
+        return mealPt(
+          r.place.id, r.eatery.name ?? r.place.name, `${r.mealLabel} · ${r.eatery.cuisine}${nearText}`,
+          r.eatery.status, chosen.has(r.place.id) || r.eatery.status === 'booked', o.hoverPlace === r.place.id, o.day,
+        )
+      })
+      .filter((f): f is Feature<Point> => !!f)
+    mealFeatures.sort((a, b) => Number(a.properties!.hl) - Number(b.properties!.hl))
+    const stopFeatures = tl ? timelineStops(tl, o, true) : []
+    return {
+      lines: tl ? timelineLines(tl, o, true) : EMPTY_LINES,
+      stops: { type: 'FeatureCollection', features: stopFeatures },
+      meals: { type: 'FeatureCollection', features: mealFeatures },
+      stays, ride,
+    }
+  }
+
+  if (o.tab === 'pocket') {
+    const seen = new Set<string>(o.city.stay ? [o.city.stay] : [])
+    const stopFeatures: Feature<Point>[] = []
+    for (const n of tl?.nodes ?? []) {
+      const pl = n.place
+      if (!pl || pl.offmap || seen.has(pl.id) || n.kind === 'meal') continue
+      seen.add(pl.id)
+      const hl = o.hoverPlace === pl.id
+      stopFeatures.push({
+        type: 'Feature',
+        properties: { id: pl.id, name: pl.name, day: o.day, when: '本城重点地点', alt: false, skip: false, seq: '', hl, lit: true, label: true, rank: hl ? 10 : 1 },
+        geometry: { type: 'Point', coordinates: pl.at },
+      })
+    }
+    return { lines: EMPTY_LINES, stops: { type: 'FeatureCollection', features: stopFeatures }, meals: EMPTY_PTS, stays, ride }
+  }
+
+  // tab === 'go'：今天的时间线（地点编号、饭是菱形、交通画成线）
+  if (!tl) return { lines: EMPTY_LINES, stops: EMPTY_PTS, meals: EMPTY_PTS, stays, ride }
+  const stopFeatures = timelineStops(tl, o, false)
+  const seenStop = new Set(stopFeatures.map((f) => f.properties!.id as string))
+
+  const mealFeatures: Feature<Point>[] = []
+  const seenMeal = new Set<string>()
+  for (const m of tl.meals) {
+    const open = o.openMeal === m.key
+    // 要去的那家：实心菱形，带名字
+    if (!m.skipped && m.chosen) {
+      const f = mealPt(m.chosen.place, m.chosen.name ?? m.place?.name ?? '', `${m.label}${m.time ? ` · ${m.time}` : ''} · ${m.chosen.cuisine}`, m.chosen.status, true, o.hoverPlace === m.chosen.place, o.day)
+      if (f && !seenMeal.has(m.chosen.place)) { mealFeatures.push(f); seenMeal.add(m.chosen.place) }
+    }
+    // 展开这顿饭时，其他候选空心摆出来，标出离上一站多远
+    if (!open) continue
+    const anchor = (() => {
+      const i = tl.nodes.findIndex((n) => n.key === m.key)
+      for (let k = i - 1; k >= 0; k--) { const n = tl.nodes[k]; if (!n.skipped && n.place && !n.place.offmap) return n.place }
+      return null
+    })()
+    for (const e of m.options) {
+      if (seenMeal.has(e.place)) continue
+      const pl = onMap(e.place)
+      if (!pl) continue
+      const near = anchor ? ` · 离${anchor.name} ${fmtDist(distMeters(anchor.at, pl.at))}` : ''
+      const f = mealPt(e.place, e.name ?? pl.name, `${m.label}候选 · ${e.cuisine}${near}`, e.status, false, o.hoverPlace === e.place, o.day)
+      if (f) { mealFeatures.push(f); seenMeal.add(e.place) }
+    }
+  }
+  mealFeatures.sort((a, b) => Number(a.properties!.hl) - Number(b.properties!.hl))
+
+  // 悬停/定位到的替换点（如 ifSkip.instead）不在主线上时也临时标出
+  if (o.hoverPlace && !seenStop.has(o.hoverPlace) && !seenMeal.has(o.hoverPlace) && o.hoverPlace !== o.city.stay) {
+    const hp = onMap(o.hoverPlace)
+    if (hp && o.city.areas.includes(hp.area)) {
+      stopFeatures.push({
+        type: 'Feature',
+        properties: { id: hp.id, name: hp.name, day: o.day, when: '备选地点', alt: true, skip: true, seq: '', hl: true, lit: true, label: true, rank: 30 },
+        geometry: { type: 'Point', coordinates: hp.at },
+      })
+    }
+  }
+  stopFeatures.sort((a, b) => (a.properties!.rank as number) - (b.properties!.rank as number))
+
+  return {
+    lines: timelineLines(tl, o, false),
+    stops: { type: 'FeatureCollection', features: stopFeatures },
+    meals: { type: 'FeatureCollection', features: mealFeatures },
+    stays,
+    ride,
+  }
+}
+
+/** 时间线上的地点（不含饭和本城住处）：编号圆点；dim 时只画成浅色小点 */
+function timelineStops(tl: CityTimeline, o: FocusGeoOpts, dim: boolean): Feature<Point>[] {
+  const out: Feature<Point>[] = []
+  const seen = new Set<string>()
+  for (const n of tl.nodes) {
+    if (n.kind !== 'stop' || n.skipped) continue
+    const x = n.item
+    if (x.place.offmap || seen.has(x.id) || x.id === o.city.stay) continue
+    seen.add(x.id)
+    const hl = !dim && o.hoverPlace === x.id
+    out.push({
+      type: 'Feature',
+      properties: {
+        id: x.id,
+        name: x.place.name,
+        day: o.day,
+        when: `${x.stop?.at ? `${x.stop.at} · ` : ''}${x.visited ? '已去过' : x.stop?.need === 'skip' ? '可跳过' : x.place.kind === 'stay' ? '住处' : '必去'}`,
+        alt: x.swapped,
+        skip: !dim && x.stop?.need === 'skip' && !x.swapped,
+        seq: dim ? '' : x.visited ? '✓' : x.seq ? String(x.seq) : '',
+        hl,
+        lit: !dim && (!x.visited || hl),
+        label: !dim,
+        rank: (hl ? 20 : 1) + (x.visited ? -1 : 0),
+      },
+      geometry: { type: 'Point', coordinates: x.place.at },
+    })
+  }
+  return out
+}
+
+export function userLocGeo(pt: LngLat | null): FeatureCollection<Point> {
+  if (!pt) return EMPTY_PTS
+  return {
+    type: 'FeatureCollection',
+    features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: pt } }],
+  }
 }

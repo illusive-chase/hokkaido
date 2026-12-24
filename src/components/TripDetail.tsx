@@ -58,7 +58,7 @@ function CommentAvatar({ user, author = false }: { user: string; author?: boolea
   return <span className={`comment-avatar ${author ? 'author' : ''}`} aria-hidden="true">{label}</span>
 }
 
-export default function TripDetail({ t, onBack, onPlace, onHoverPlace, onCompare, compareSlot, compareFull, onTransit }: {
+export default function TripDetail({ t, onBack, onPlace, onHoverPlace, onCompare, compareSlot, compareFull, onTransit, backLabel = '全部帖子' }: {
   t: Trip
   onBack: () => void
   onPlace: (id: string) => void
@@ -68,6 +68,8 @@ export default function TripDetail({ t, onBack, onPlace, onHoverPlace, onCompare
   compareFull: boolean
   /** 切到城际图层看这篇怎么在城市之间移动 */
   onTransit?: () => void
+  /** 返回按钮写回哪儿：从专注模式点进来时是「回到函馆」，别让人以为跳出了专注模式 */
+  backLabel?: string
 }) {
   const [lb, setLb] = useState<number | null>(null)
   const [raw, setRaw] = useState<RawText | null | 'none'>(null)
@@ -111,7 +113,7 @@ export default function TripDetail({ t, onBack, onPlace, onHoverPlace, onCompare
   return (
     <div className="detail">
       <div className="detail-top">
-        <button className="back" onClick={onBack}>← 全部帖子</button>
+        <button className="back" onClick={onBack}>← {backLabel}</button>
         {t.route.length > 1 && (
           <button
             className={`cmp-btn ${compareSlot >= 0 ? `on slot-${compareSlot}` : ''}`}

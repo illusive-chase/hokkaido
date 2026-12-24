@@ -3,7 +3,7 @@ import maplibregl, { type GeoJSONSource, type LayerSpecification, type Map as Ml
 import type { FeatureCollection } from 'geojson'
 import { baseLayers, baseStyle } from './style'
 import { addIcons } from './icons'
-import { areaPoints, boundsOfPts, corridors, netEdges, netNodes, placePoints, planAlts, planLines, planMeals, planRide, planStays, planStops, routes, type RouteSpec } from './geo'
+import { areaPoints, boundsOfPts, corridors, focusMapData, netEdges, netNodes, placePoints, planAlts, planLines, planMeals, planRide, planStays, planStops, routes, userLocGeo, type FocusGeoOpts, type RouteSpec } from './geo'
 import type { MapPalette } from '../theme'
 import type { Elem } from '../data'
 import type { EdgeView } from '../transit'
@@ -11,7 +11,7 @@ import type { SgPlan, Trip } from '../types'
 import type { RouteSels } from '../plan'
 
 type LngLat = [number, number]
-export type Layer = 'plan' | 'transit' | 'city'
+export type Layer = 'plan' | 'transit' | 'city' | 'focus'
 const HOKKAIDO: [LngLat, LngLat] = [[139.6, 41.35], [145.6, 45.45]]
 const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] }
 /** 走廊在街道级别淡出，免得长线压住城市里的细节 */
@@ -28,7 +28,7 @@ const AREA_LAYERS = ['area', 'area-label']
 const DETAIL_LAYERS = ['corridor', 'place', 'place-icon', 'place-label', 'shop-label']
 const CITY_LAYERS = [...AREA_LAYERS, ...DETAIL_LAYERS, 'route-casing', 'route', 'place-halo', 'place-hl', 'place-hl-label']
 const NET_LAYERS = ['net-edge-casing', 'net-edge-dash', 'net-edge', 'net-hit', 'net-node', 'net-node-label']
-const PLAN_LAYERS = ['plan-line-casing', 'plan-line', 'plan-line-label', 'plan-alt-casing', 'plan-alt', 'plan-ride-casing', 'plan-ride', 'plan-meal-hit', 'plan-meal', 'plan-meal-label', 'plan-meal-opt-label', 'plan-stop-hit', 'plan-stop', 'plan-stop-num', 'plan-stop-label', 'plan-stay', 'plan-stay-mark', 'plan-stay-label']
+const PLAN_LAYERS = ['plan-line-casing', 'plan-line', 'plan-line-label', 'plan-alt-casing', 'plan-alt', 'plan-ride-casing', 'plan-ride', 'plan-meal-hit', 'plan-meal', 'plan-meal-label', 'plan-meal-opt-label', 'plan-stay', 'plan-stay-mark', 'plan-stay-label', 'plan-stop-hit', 'plan-stop', 'plan-stop-num', 'plan-stop-label']
 /** 城际图层只留海陆轮廓：城市和城市之间的边就是全部内容 */
 const BASE_DETAIL = ['wood', 'waterway', 'building', 'road-minor', 'road-major', 'rail', 'rail-tunnel', 'place-name', 'village-name']
 /** 建议路线图层要看到路网和铁路，但不要建筑和底图地名 */
@@ -274,6 +274,33 @@ function overlayLayers(p: MapPalette): LayerSpecification[] {
       },
       paint: { 'text-color': p.muted, 'text-halo-color': p.ring, 'text-halo-width': 1.6 },
     },
+    {
+      id: 'plan-stay', type: 'circle', source: 'plan-stay',
+      paint: {
+        'circle-radius': ['case', ['get', 'hl'], 15, 11],
+        'circle-color': ['case', ['get', 'hl'], p.plan, p.land],
+        'circle-opacity': ['case', ['any', ['get', 'lit'], ['get', 'hl']], 1, 0.5],
+        'circle-stroke-color': ['case', ['get', 'hl'], p.ring, ['get', 'lit'], p.plan, p.muted],
+        'circle-stroke-width': ['case', ['get', 'hl'], 3, 2],
+      },
+    },
+    {
+      id: 'plan-stay-mark', type: 'symbol', source: 'plan-stay',
+      layout: { 'text-field': ['get', 'mark'], 'text-font': ['Noto Sans Regular'], 'text-size': 10.5, 'text-allow-overlap': true, 'symbol-sort-key': ['-', 0, ['get', 'day']] },
+      paint: { 'text-color': ['case', ['get', 'hl'], p.ring, ['get', 'lit'], p.ink, p.muted], 'text-halo-color': ['case', ['get', 'hl'], p.plan, p.ring], 'text-halo-width': 1.2 },
+    },
+    // 看全程时标区域名，看某一天或者悬停时标酒店名
+    {
+      id: 'plan-stay-label', type: 'symbol', source: 'plan-stay',
+      filter: ['any', ['get', 'hl'], ['==', ['get', 'kind'], 'stay']],
+      layout: {
+        'text-field': ['get', 'label'], 'text-font': ['Noto Sans Regular'], 'text-size': ['case', ['get', 'hl'], 12.5, 11],
+        'text-variable-anchor': ['left', 'right', 'top', 'bottom'], 'text-radial-offset': 1.5, 'text-justify': 'auto', 'text-max-width': 10,
+        'symbol-sort-key': ['case', ['get', 'hl'], 0, 1],
+      },
+      paint: { 'text-color': ['case', ['any', ['get', 'lit'], ['get', 'hl']], p.ink, p.muted], 'text-halo-color': p.ring, 'text-halo-width': 1.6 },
+    },
+
     // 看不见的大圆：圆点小，点起来费劲
     { id: 'plan-stop-hit', type: 'circle', source: 'plan-stop',
       paint: { 'circle-radius': 14, 'circle-color': p.ink, 'circle-opacity': 0.001 } },
@@ -318,33 +345,6 @@ function overlayLayers(p: MapPalette): LayerSpecification[] {
       },
       paint: { 'text-color': ['case', ['get', 'hl'], p.planAlt, ['get', 'alt'], p.planAlt, p.ink], 'text-halo-color': p.ring, 'text-halo-width': 1.8 },
     },
-    {
-      id: 'plan-stay', type: 'circle', source: 'plan-stay',
-      paint: {
-        'circle-radius': ['case', ['get', 'hl'], 16, 13],
-        'circle-color': ['case', ['get', 'hl'], p.plan, p.land],
-        'circle-opacity': ['case', ['any', ['get', 'lit'], ['get', 'hl']], 1, 0.5],
-        'circle-stroke-color': ['case', ['get', 'hl'], p.ring, ['get', 'lit'], p.plan, p.muted],
-        'circle-stroke-width': ['case', ['get', 'hl'], 3, 2],
-      },
-    },
-    {
-      id: 'plan-stay-mark', type: 'symbol', source: 'plan-stay',
-      layout: { 'text-field': ['get', 'mark'], 'text-font': ['Noto Sans Regular'], 'text-size': 10.5, 'text-allow-overlap': true, 'symbol-sort-key': ['-', 0, ['get', 'day']] },
-      paint: { 'text-color': ['case', ['get', 'hl'], p.ring, ['get', 'lit'], p.ink, p.muted], 'text-halo-color': ['case', ['get', 'hl'], p.plan, p.ring], 'text-halo-width': 1.2 },
-    },
-    // 看全程时标区域名，看某一天或者悬停时标酒店名
-    {
-      id: 'plan-stay-label', type: 'symbol', source: 'plan-stay',
-      filter: ['any', ['get', 'hl'], ['==', ['get', 'kind'], 'stay']],
-      layout: {
-        'text-field': ['get', 'label'], 'text-font': ['Noto Sans Regular'], 'text-size': ['case', ['get', 'hl'], 12.5, 11],
-        'text-variable-anchor': ['left', 'right', 'top', 'bottom'], 'text-radial-offset': 1.5, 'text-justify': 'auto', 'text-max-width': 10,
-        'symbol-sort-key': ['case', ['get', 'hl'], 0, 1],
-      },
-      paint: { 'text-color': ['case', ['any', ['get', 'lit'], ['get', 'hl']], p.ink, p.muted], 'text-halo-color': p.ring, 'text-halo-width': 1.6 },
-    },
-
     // —— 城际通行 ——
     {
       id: 'net-edge-casing', type: 'line', source: 'net-edge',
@@ -406,6 +406,16 @@ function overlayLayers(p: MapPalette): LayerSpecification[] {
         'text-halo-width': 1.8,
       },
     },
+
+    // —— 实时 GPS 定位蓝点（所有图层共用） ——
+    {
+      id: 'user-loc-halo', type: 'circle', source: 'user-loc',
+      paint: { 'circle-radius': 16, 'circle-color': '#2563eb', 'circle-opacity': 0.2 },
+    },
+    {
+      id: 'user-loc-dot', type: 'circle', source: 'user-loc',
+      paint: { 'circle-radius': 6, 'circle-color': '#2563eb', 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 2.4 },
+    },
   ] as LayerSpecification[]
 }
 
@@ -459,6 +469,10 @@ export interface MapViewProps {
   onPickPlanDay: (day: number) => void
   /** 在单日视图里直接点地图上的景点、餐厅或酒店，打开详情或定位卡片 */
   onPickPlanPlace: (id: string) => void
+
+  // 城市专注模式 & GPS 蓝点
+  focusOpts?: FocusGeoOpts | null
+  userLoc?: LngLat | null
 }
 
 export default function MapView(props: MapViewProps) {
@@ -491,7 +505,7 @@ export default function MapView(props: MapViewProps) {
 
     map.on('load', () => {
       addIcons(map)
-      for (const id of ['area', 'corridor', 'route', 'place', 'net-edge', 'net-node', 'plan-line', 'plan-alt', 'plan-ride', 'plan-meal', 'plan-stop', 'plan-stay']) map.addSource(id, { type: 'geojson', data: EMPTY })
+      for (const id of ['area', 'corridor', 'route', 'place', 'net-edge', 'net-node', 'plan-line', 'plan-alt', 'plan-ride', 'plan-meal', 'plan-stop', 'plan-stay', 'user-loc']) map.addSource(id, { type: 'geojson', data: EMPTY })
       for (const l of overlayLayers(propsRef.current.palette)) map.addLayer(l)
       ready.current = true
       sync()
@@ -587,7 +601,8 @@ export default function MapView(props: MapViewProps) {
         if (layer === 'plan-meal-hit' && map.queryRenderedFeatures(e.point, { layers: ['plan-stay'] }).length) return
         const propsObj = e.features?.[0]?.properties as { id?: string; day?: number } | undefined
         if (!propsObj) return
-        if (propsRef.current.planDay != null && propsObj.day != null && Number(propsObj.day) === propsRef.current.planDay && propsObj.id) {
+        const isFocus = propsRef.current.layer === 'focus'
+        if ((isFocus || (propsRef.current.planDay != null && propsObj.day != null && Number(propsObj.day) === propsRef.current.planDay)) && propsObj.id) {
           propsRef.current.onPickPlanPlace(propsObj.id)
         } else if (propsObj.day != null) {
           propsRef.current.onPickPlanDay(Number(propsObj.day))
@@ -606,12 +621,26 @@ export default function MapView(props: MapViewProps) {
     if (!map || !ready.current) return
     const p = propsRef.current
     const city = p.layer === 'city'
+    const isPlanLike = p.layer === 'plan' || p.layer === 'focus'
     const vis = (ids: string[], on: boolean) => { for (const id of ids) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none') }
     vis(CITY_LAYERS, city)
     vis(NET_LAYERS, p.layer === 'transit')
-    vis(PLAN_LAYERS, p.layer === 'plan')
+    vis(PLAN_LAYERS, isPlanLike)
     vis(BASE_DETAIL, city)
-    if (p.layer === 'plan') vis(PLAN_BASE, true)
+    if (isPlanLike) vis(PLAN_BASE, true)
+    ;(map.getSource('user-loc') as GeoJSONSource).setData(userLocGeo(p.userLoc ?? null))
+    if (p.layer === 'focus') {
+      if (p.plan && p.focusOpts) {
+        const fd = focusMapData(p.plan, p.focusOpts)
+        ;(map.getSource('plan-line') as GeoJSONSource).setData(fd.lines)
+        ;(map.getSource('plan-alt') as GeoJSONSource).setData(EMPTY)
+        ;(map.getSource('plan-ride') as GeoJSONSource).setData(fd.ride)
+        ;(map.getSource('plan-meal') as GeoJSONSource).setData(fd.meals)
+        ;(map.getSource('plan-stop') as GeoJSONSource).setData(fd.stops)
+        ;(map.getSource('plan-stay') as GeoJSONSource).setData(fd.stays)
+      }
+      return
+    }
     if (p.layer === 'plan') {
       const o = { day: p.planDay, picked: p.planPicked, preview: p.planPreview, hover: p.planHover, ride: p.planRide, sel: p.planSel, eatery: p.planEatery }
       if (p.plan) {
@@ -646,6 +675,7 @@ export default function MapView(props: MapViewProps) {
     props.layer, props.overview, props.trips, props.routeSpecs, props.dimCorridors, props.elems, props.activePlaces, props.highlight, props.selectedPlace,
     props.edges, props.selectedEdge, props.hoverEdge, props.litEdges, props.litCities, props.selectedCity,
     props.plan, props.planDay, props.planPicked, props.planPreview, props.planHover, props.planRide, props.planSel, props.planEatery,
+    props.focusOpts, props.userLoc,
   ])
 
   // 换主题：逐项重设底图和覆盖层的 paint
@@ -669,10 +699,10 @@ export default function MapView(props: MapViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.palette])
 
-  // 切到城际、建议路线图层时，如果还停在某个城市里，退回全岛
+  // 切到城际、建议路线图层时，如果还停在某个城市里，退回全岛（城市专注模式不退回）
   useEffect(() => {
     const map = mapRef.current
-    if (!map || props.layer === 'city') return
+    if (!map || props.layer === 'city' || props.layer === 'focus') return
     const go = () => { if (map.getZoom() > 8.6) map.fitBounds(HOKKAIDO, { padding: propsRef.current.padding, duration: 900 }) }
     if (ready.current) go()
     else map.once('load', go)

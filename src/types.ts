@@ -12,7 +12,15 @@ export interface Place {
   at: [number, number]
   themes: string[]
   blurb?: string
+  /** 日文地址：打车报地址、填宅急便单子用 */
+  addr?: string
+  /** 邮编，填运单用 */
+  postal?: string
+  /** 日本电话号码（带区号），0 点后联系酒店、订餐厅用 */
+  tel?: string
   approx?: boolean
+  /** 元町坡道这种有明显上下坡的地方，步行时间要放宽 */
+  slope?: boolean
   offmap?: boolean
 }
 
@@ -144,6 +152,34 @@ export interface SgRideSnow {
   links?: SgLink[]
 }
 
+/** 一条分步指引上要一眼扫到的标签：坑点 / 能用 / 要付钱 */
+export type SgBadge = 'warn' | 'ok' | 'pay'
+
+/** 一条分步指引。只写文字，或者带上实拍图：哪几张（帖子前 8 位 + 第几张）、图注、徽章 */
+export interface SgStepObj {
+  text: string
+  /** 实拍图：帖子 id 前 8 位，图片从 1 开始，可以给好几张 */
+  img?: [string, number][]
+  /** 一句话说明这几张图看什么 */
+  cap?: string
+  badge?: SgBadge
+}
+/** 写文字就行；要配图或坑点标签就写成对象 */
+export type SgStep = string | SgStepObj
+
+/** 一条评论摘录：出处（帖子 / 评论区）和可选的小红书出处 */
+export interface SgReview {
+  text: string
+  from: 'post' | 'comment' | 'editor'
+  refs?: string[]
+}
+
+/** 一段交通顶部的速览胶囊：能不能刷卡、收不收大钞、末班几点 */
+export interface SgChip {
+  tone: 'warn' | 'ok' | 'pay' | 'time'
+  text: string
+}
+
 /** 一天里一段主要的非步行交通：侧栏悬停时在地图上高亮，按钮跳到谷歌地图 */
 export interface SgRide {
   from: string
@@ -153,8 +189,28 @@ export interface SgRide {
   time?: string
   /** 坐什么、在哪上车、多少钱 */
   what: string
+  /** 支付与坑点速览，折叠状态就能扫到 */
+  chips?: SgChip[]
+  /** 分步乘车指引：在哪上车、看什么标识、怎么付钱、在哪下车、下车往哪走 */
+  steps?: SgStep[]
+  /** 指引出自哪些帖子（前 8 位） */
+  refs?: string[]
   /** 暴雪停运时怎么办 */
   snow?: SgRideSnow
+}
+
+/** 某个城市里某种交通的通用乘车方法（市电怎么刷卡、巴士怎么付钱），专注模式里配到同种交通的每一段 */
+export interface SgHowto {
+  id: string
+  /** 区域 id */
+  area: string
+  mode: TransitMode
+  title: string
+  steps: SgStep[]
+  /** 支付与坑点速览 */
+  chips?: SgChip[]
+  refs?: string[]
+  links?: SgLink[]
 }
 
 /** 出发前要办的事。mail 是要发邮件或表单问清楚的，带要问的事和日文草稿 */
@@ -166,6 +222,8 @@ export interface SgTodo {
   by?: string
   /** 和哪一天有关 */
   day?: number
+  /** 寄箱任务的目的地（地点 id）：填了以后出发城市的「口袋」会自动带出这张卡 */
+  dest?: string
   text?: string
   /** 联系方式：表单、官网 */
   links?: { name: string; url: string }[]
@@ -189,7 +247,11 @@ export interface SgStop {
   stay?: string
   /** 大约几点到，「10:30」 */
   at?: string
+  /** 折叠状态下的一行理由：为什么值得去、值不值得专门绕 */
+  why?: string
   note?: string
+  /** 评论摘录（逐级展开时看） */
+  reviews?: SgReview[]
   /** 跳过时：后面的时间怎么顺延（text），或者改去哪里代替（instead，地点 id） */
   ifSkip?: { text: string; instead?: string }
 }
@@ -293,8 +355,12 @@ export interface SgEatery {
   reserve?: { name: string; url: string }[]
   /** 店的公开电话 */
   tel?: string
+  /** 折叠状态下的一行结论：风评、远近、排队 */
+  verdict?: string
   pros: string[]
   cons: string[]
+  /** 帖子与评论区里的原话摘录（逐级展开时看） */
+  reviews?: SgReview[]
   status: EateryStatus
   /** 已订或在订的详情；status 是 booked 时必写，不写姓名和预约 ID */
   booking?: SgBooking
@@ -359,4 +425,6 @@ export interface SgPlan {
   days: SgDay[]
   /** 出发前要办的事（预订窗口里显示，勾选状态只存在本机） */
   todos?: SgTodo[]
+  /** 各城市各种交通的通用乘车方法 */
+  howtos?: SgHowto[]
 }

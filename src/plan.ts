@@ -334,6 +334,9 @@ const q = (id: string) => { const p = placeById.get(id); return p ? p.ja ?? p.na
 /** 在谷歌地图里看一个地点 */
 export const gmapPlace = (id: string) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q(id))}`
 const TRAVEL: Partial<Record<SgRide['mode'], string>> = { taxi: 'driving', shuttle: 'driving', car: 'driving' }
+/** 在谷歌地图里查两个地点之间怎么走：walking / transit / driving */
+export const gmapDir = (from: string, to: string, mode: 'walking' | 'transit' | 'driving') =>
+  `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(q(from))}&destination=${encodeURIComponent(q(to))}&travelmode=${mode}`
 /** 在谷歌地图里查一段路怎么走；飞机查不了路线，只看目的地 */
 export function gmapRide(r: SgRide) {
   if (r.mode === 'flight') return gmapPlace(r.to)
