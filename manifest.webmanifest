@@ -1,0 +1,17 @@
+{
+  "name": "北海道雪国手帖",
+  "short_name": "雪国手帖",
+  "description": "北海道旅行随身口袋手册与小红书攻略地图",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f5f7f8",
+  "theme_color": "#1c2833",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
